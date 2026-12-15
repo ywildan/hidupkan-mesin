@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hidupkan Mesin</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100dvh; display:grid; place-items:center; font-family:system-ui,-apple-system,"Segoe UI",sans-serif; background:#0b1020; color:#eef1ff; padding:20px; }
+  .card { width:min(420px,100%); background:#141a33; border:1px solid #26305c; border-radius:20px; padding:28px; text-align:center; box-shadow:0 20px 60px rgba(0,0,0,.45); }
+  h1 { font-size:22px; margin:0 0 4px; }
+  .sub { color:#9aa6d8; font-size:14px; margin-bottom:22px; }
+  .led { width:76px; height:76px; border-radius:50%; margin:0 auto 14px; background:#5b6488; transition:background .3s, box-shadow .3s; }
+  .led.on { background:#2ee66b; box-shadow:0 0 42px rgba(46,230,107,.55); }
+  .led.off { background:#ff4d5e; box-shadow:0 0 42px rgba(255,77,94,.45); }
+  .led.busy { background:#ffb020; box-shadow:0 0 42px rgba(255,176,32,.5); animation:pulse 1s infinite alternate; }
+  @keyframes pulse { from { opacity:.55; } to { opacity:1; } }
+  #statusText { font-size:17px; font-weight:600; min-height:24px; }
+  #detail { color:#9aa6d8; font-size:13px; min-height:18px; margin:6px 0 20px; }
+  button, a.btn { display:block; width:100%; padding:16px; border:0; border-radius:14px; font-size:17px; font-weight:700; cursor:pointer; text-decoration:none; background:#3b6cff; color:#fff; }
+  button:disabled { opacity:.55; cursor:wait; }
+  a.btn { background:#1faa55; }
+  .row { display:flex; gap:10px; margin-top:10px; }
+  .row button { background:transparent; border:1px solid #33407a; color:#c6ceff; font-size:14px; padding:11px; font-weight:600; }
+  input { width:100%; padding:14px; border-radius:12px; border:1px solid #33407a; background:#0e1430; color:#eef1ff; font-size:16px; margin-bottom:12px; }
+  .note { color:#7e89b8; font-size:12px; margin-top:18px; line-height:1.5; }
+  .hidden { display:none !important; }
+</style>
+</head>
+<body>
+  <main class="card">
+    <h1>Hidupkan Mesin</h1>
+    <div class="sub">Mesin Instabox <b>fresh</b> · DSH di neuraly.web.id</div>
+    <section id="loginBox" class="hidden">
+      <input id="password" type="password" placeholder="Password" autocomplete="current-password">
+      <button id="loginBtn">Masuk</button>
+      <div id="loginError" class="note"></div>
+    </section>
+    <section id="panel" class="hidden">
+      <div id="led" class="led"></div>
+      <div id="statusText">Mengecek status…</div>
+      <div id="detail"></div>
+      <button id="wakeBtn" class="hidden">Hidupkan Mesin</button>
+      <a id="dshBtn" class="btn hidden" href="https://neuraly.web.id" target="_blank" rel="noopener">Buka DSH</a>
+      <button id="keepaliveBtn" style="margin-top:10px;background:#7c4dff">Tahan 30 Menit</button>
+      <div class="row">
+        <button id="refreshBtn">Cek ulang status</button>
+        <button id="logoutBtn">Keluar</button>
+      </div>
+      <div class="note">Mesin auto-suspend setelah 30 menit idle. Setelah dihidupkan, tunnel butuh beberapa detik untuk menyambung ulang.</div>
+    </section>
+  </main>
+<script>
+const $ = (id) => document.getElementById(id);
+let polling = null;
+async function api(path, options = {}) {
+  const res = await fetch(path, { headers: { "content-type": "application/json" }, ...options });
+  let data = {};
+  try { data = await res.json(); } catch {}
+  return { status: res.status, data };
+}
+function showLogin(message) {
+  $("panel").classList.add("hidden");
+  $("loginBox").classList.remove("hidden");
+  $("loginError").textContent = message || "";
+}
+function render(s) {
+  $("loginBox").classList.add("hidden");
+  $("panel").classList.remove("hidden");
+  const running = s.state === "running";
+  const ready = running && s.runtimeReady && s.dshReachable;
+  $("led").className = "led " + (ready ? "on" : running ? "busy" : "off");
+  $("statusText").textContent = ready ? "Mesin hidup, DSH terjangkau" : running ? "Mesin hidup, menunggu DSH…" : "Mesin tidur (" + s.state + ")";
+  $("detail").textContent = ready
+    ? "HTTP " + s.dshHttpStatus + " dari neuraly.web.id — normal, tinggal launch token/cookie sesi."
+    : running ? "Runtime " + (s.runtimeReady ? "ready" : "belum ready") + ", tunnel menyambung ulang."
+    : "Sekali klik untuk me-resume mesin yang sama.";
+  $("wakeBtn").classList.toggle("hidden", running);
+  $("dshBtn").classList.toggle("hidden", !ready);
+  if (s.dshUrl) $("dshBtn").href = s.dshUrl;
+  return ready;
+}
+async function refresh() {
+  const { status, data } = await api("/api/status");
+  if (status === 401) { showLogin(""); return null; }
+  if (!data.ok) {
+    $("loginBox").classList.add("hidden");
+    $("panel").classList.remove("hidden");
+    $("led").className = "led off";
+    $("statusText").textContent = "Gagal mengecek status";
+    $("detail").textContent = data.error || ("HTTP " + status);
+    $("wakeBtn").classList.remove("hidden");
+    return null;
+  }
+  render(data);
+  return data;
+}
+function pollUntilReady() {
+  clearInterval(polling);
+  let tries = 0;
+  polling = setInterval(async () => {
+    tries++;
+    const s = await refresh();
+    if ((s && s.state === "running" && s.runtimeReady && s.dshReachable) || tries > 60) {
+      clearInterval(polling);
+      $("wakeBtn").disabled = false;
+      $("wakeBtn").textContent = "Hidupkan Mesin";
+    }
+  }, 3000);
+}
+$("loginBtn").onclick = async () => {
+  const { status, data } = await api("/api/login", { method: "POST", body: JSON.stringify({ password: $("password").value }) });
+  if (status === 200 && data.ok) { $("password").value = ""; refresh(); }
+  else showLogin(data.error || "Login gagal.");
+};
+$("password").addEventListener("keydown", (e) => { if (e.key === "Enter") $("loginBtn").click(); });
+$("wakeBtn").onclick = async () => {
+  $("wakeBtn").disabled = true;
+  $("wakeBtn").textContent = "Menghidupkan…";
+  $("led").className = "led busy";
+  $("statusText").textContent = "Menghidupkan mesin…";
+  const { status, data } = await api("/api/wake", { method: "POST", body: "{}" });
+  if (status === 401) { showLogin("Sesi habis, masuk lagi ya."); return; }
+  if (!data.ok) {
+    $("statusText").textContent = "Gagal menghidupkan";
+    $("detail").textContent = data.error || ("HTTP " + status);
+    $("wakeBtn").disabled = false;
+    $("wakeBtn").textContent = "Hidupkan Mesin";
+    return;
+  }
+  pollUntilReady();
+};
+$("refreshBtn").onclick = refresh;
+$("logoutBtn").onclick = async () => { await api("/api/logout", { method: "POST", body: "{}" }); showLogin(""); };
+
+let keepaliveTimer = null;
+function renderKeepalive() {
+  const until = Number(localStorage.getItem("hm_keepalive_until") || 0);
+  const btn = $("keepaliveBtn");
+  const left = until - Date.now();
+  if (left > 0) {
+    const m = Math.floor(left / 60000), sec = Math.floor((left % 60000) / 1000);
+    btn.disabled = true;
+    btn.textContent = "Menahan idle… " + String(m).padStart(2, "0") + ":" + String(sec).padStart(2, "0");
+  } else {
+    btn.disabled = false;
+    btn.textContent = "Tahan 30 Menit";
+    localStorage.removeItem("hm_keepalive_until");
+  }
+}
+function startKeepaliveCountdown(until) {
+  localStorage.setItem("hm_keepalive_until", String(until));
+  clearInterval(keepaliveTimer);
+  renderKeepalive();
+  keepaliveTimer = setInterval(renderKeepalive, 1000);
+}
+async function runKeepalive() {
+  const btn = $("keepaliveBtn");
+  btn.disabled = true;
+  btn.textContent = "Menjalankan…";
+  const { status, data } = await api("/api/keepalive", { method: "POST", body: "{}" });
+  if (status === 401) { showLogin("Sesi habis, masuk lagi ya."); return; }
+  if (!data.ok) {
+    $("detail").textContent = data.error || ("HTTP " + status);
+    renderKeepalive();
+    return;
+  }
+  if (data.waking) {
+    // Mesin dibangunkan dulu; tunggu running + ready, lalu jalankan keepalive.
+    btn.textContent = "Menghidupkan mesin dulu…";
+    let tries = 0;
+    const wait = setInterval(async () => {
+      tries++;
+      const s = await refresh();
+      if (s && s.state === "running" && s.runtimeReady) { clearInterval(wait); runKeepalive(); }
+      else if (tries > 60) { clearInterval(wait); renderKeepalive(); }
+    }, 3000);
+    return;
+  }
+  startKeepaliveCountdown(data.until || (Date.now() + (data.minutes || 30) * 60000));
+  $("detail").textContent = data.alreadyRunning
+    ? "Keepalive sudah berjalan di mesin."
+    : "Keepalive jalan di mesin selama " + (data.minutes || 30) + " menit.";
+}
+$("keepaliveBtn").onclick = runKeepalive;
+if (Number(localStorage.getItem("hm_keepalive_until") || 0) > Date.now()) {
+  keepaliveTimer = setInterval(renderKeepalive, 1000);
+}
+renderKeepalive();
+
+refresh();
+</script>
+</body>
+</html>
